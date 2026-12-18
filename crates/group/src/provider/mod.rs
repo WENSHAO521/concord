@@ -233,7 +233,12 @@ impl ProxyProvider {
         };
         let health = &def.health_check;
         let params = CheckParams {
-            url: health.url.clone(),
+            // An enabled check without a URL tests against the default URL, as mihomo does;
+            // without one `Check` would never run it.
+            url: health
+                .url
+                .clone()
+                .or_else(|| health.enable.then(|| shared.default_url.clone())),
             timeout_ms: health.timeout,
             interval_secs: if health.enable { health.interval } else { 0 },
             lazy: health.lazy,
