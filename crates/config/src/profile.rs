@@ -496,10 +496,11 @@ fn resolve_groups(
 /// A host's `health-check-interval` takes the place of every testing group's interval and every
 /// proxy provider's health check, which it turns on, so a profile's base and an overlay test alike.
 fn apply_health_check_interval(
-    interval: u32,
+    general: &General,
     groups: &mut [GroupDef],
     providers: &mut [ProxyProviderDef],
 ) {
+    let interval = general.health_check_interval;
     if interval == 0 {
         return;
     }
@@ -636,11 +637,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
         &mut report,
         &mut referenced_quarantined,
     )?;
-    apply_health_check_interval(
-        general.health_check_interval,
-        &mut groups,
-        &mut proxy_providers,
-    );
+    apply_health_check_interval(&general, &mut groups, &mut proxy_providers);
     validate_dialers(&proxies, &names)?;
     validate_mesh_dialer(&mesh, &names)?;
     if !names.groups.contains("GLOBAL") {
