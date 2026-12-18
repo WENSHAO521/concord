@@ -79,6 +79,9 @@ pub struct General {
     pub memory_limit: u64,
     pub memory_safety_margin: u64,
     pub memory_report_only: bool,
+    /// Seconds between the health checks of every testing group and proxy provider, set by the
+    /// host over whatever the profile says; 0 leaves each to its profile.
+    pub health_check_interval: u32,
 }
 
 impl Default for General {
@@ -116,6 +119,7 @@ impl Default for General {
             memory_limit: 0,
             memory_safety_margin: 0,
             memory_report_only: false,
+            health_check_interval: 0,
         }
     }
 }
@@ -211,6 +215,7 @@ impl General {
         general.memory_limit = f.loose("memory-limit", 0)?;
         general.memory_safety_margin = f.loose("memory-safety-margin", 0)?;
         general.memory_report_only = f.boolean("memory-report-only")?;
+        general.health_check_interval = f.loose("health-check-interval", 0)?;
         if let Some(mut cors) = f.sub("external-controller-cors")? {
             let origins = cors.strings("allow-origins")?;
             if !origins.is_empty() {

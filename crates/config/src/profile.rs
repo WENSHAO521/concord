@@ -493,6 +493,28 @@ fn resolve_groups(
     Ok((groups, refused))
 }
 
+/// A host's `health-check-interval` takes the place of every testing group's interval and every
+/// proxy provider's health check, which it turns on, so a profile's base and an overlay test alike.
+fn apply_health_check_interval(
+    general: &General,
+    groups: &mut [GroupDef],
+    providers: &mut [ProxyProviderDef],
+) {
+    let interval = general.health_check_interval;
+    if interval == 0 {
+        return;
+    }
+    for group in groups.iter_mut() {
+        if group.kind != GroupKind::Select {
+            group.interval = interval;
+        }
+    }
+    for provider in providers.iter_mut() {
+        provider.health_check.enable = true;
+        provider.health_check.interval = interval;
+    }
+}
+
 fn note_ignored_sections(raw: &RawConfig, report: &mut LoadReport) {
     for key in [
         "certificate",
@@ -615,6 +637,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
         &mut report,
         &mut referenced_quarantined,
     )?;
+    apply_health_check_interval(&general, &mut groups, &mut proxy_providers);
     validate_dialers(&proxies, &names)?;
     validate_mesh_dialer(&mesh, &names)?;
     if !names.groups.contains("GLOBAL") {
@@ -1539,5 +1562,39 @@ proxy-groups:
             "{}",
             profile.quarantined[0].reason
         );
+    }
+
+    #[test]
+    fn a_host_health_check_interval_replaces_the_profiles() {
+        let text = r#"
+health-check-interval: 300
+proxies:
+  - {name: a, type: ss, server: 1.1.1.1, port: 1, cipher: aes-128-gcm, password: p}
+proxy-providers:
+  p: {type: inline, payload: [], health-check: {enable: false, url: "http://t", interval: 60}}
+proxy-groups:
+  - {name: auto, type: url-test, proxies: [a], interval: 30}
+  - {name: pick, type: select, proxies: [a]}
+"#;
+        let profile = load_text(text).unwrap();
+        let group = |name: &str| profile.groups.iter().find(|g| g.name == name).unwrap();
+        assert_eq!(group("auto").interval, 300);
+        assert_eq!(group("pick").interval, 0);
+        let check = &profile.proxy_providers[0].health_check;
+        assert!(check.enable);
+        assert_eq!(check.interval, 300);
+    }
+
+    #[test]
+    fn without_a_host_health_check_interval_the_profile_keeps_its_own() {
+        let text = r#"
+proxies:
+  - {name: a, type: ss, server: 1.1.1.1, port: 1, cipher: aes-128-gcm, password: p}
+proxy-groups:
+  - {name: auto, type: url-test, proxies: [a], interval: 30}
+"#;
+        let profile = load_text(text).unwrap();
+        assert_eq!(profile.general.health_check_interval, 0);
+        assert_eq!(profile.groups[0].interval, 30);
     }
 }

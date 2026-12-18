@@ -194,6 +194,7 @@ pub const TOP_T1: &[&str] = &[
     "memory-limit",
     "memory-safety-margin",
     "memory-report-only",
+    "health-check-interval",
 ];
 
 pub const TOP_T2: &[&str] = &[
@@ -387,6 +388,7 @@ pub fn general_defaults() -> Map {
         "memory-limit": 0,
         "memory-safety-margin": 0,
         "memory-report-only": false,
+        "health-check-interval": 0,
         "proxy-providers": null,
         "rule-providers": null,
         "sub-rules": null,

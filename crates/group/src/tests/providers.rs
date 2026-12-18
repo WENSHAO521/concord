@@ -599,6 +599,27 @@ fn an_explicit_zero_interval_registers_zero_on_the_provider() {
     assert_eq!(extra_interval("interval: 90"), Duration::from_secs(90));
 }
 
+#[test]
+fn an_enabled_health_check_without_a_url_tests_the_default_url() {
+    let rig = Rig::new(
+        "proxy-providers:
+  p:
+    type: file
+    path: p.yaml
+    health-check: {enable: true, interval: 300}
+  off:
+    type: file
+    path: off.yaml
+",
+    );
+    let on = rig.out.provider("p").unwrap();
+    assert!(on.health_check_url().is_some());
+    assert_eq!(on.check().interval(), Duration::from_secs(300));
+    let off = rig.out.provider("off").unwrap();
+    assert!(off.health_check_url().is_none());
+    assert_eq!(off.check().interval(), Duration::ZERO);
+}
+
 #[tokio::test]
 async fn a_provider_s_task_ends_when_the_engine_stops() {
     let (tasks, tracker, engine_stop) = tracked();
