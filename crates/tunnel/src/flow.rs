@@ -26,6 +26,19 @@ pub enum MeshUse {
     Barred,
 }
 
+impl MeshUse {
+    /// `cx` as `node` may be asked for something in it.
+    pub(crate) fn admit<'a>(self, cx: DialCx<'a>, node: &str) -> io::Result<DialCx<'a>> {
+        match self {
+            MeshUse::Allowed => Ok(cx),
+            MeshUse::Barred => {
+                let cx = cx.barring(TAILSCALE);
+                cx.admits(node).map(|()| cx)
+            }
+        }
+    }
+}
+
 /// mihomo's `Metadata`: what a flow has learned about where it is going.
 #[derive(Clone, Debug)]
 pub(crate) struct FlowState {
@@ -50,6 +63,8 @@ pub(crate) struct FlowState {
     pub mesh_use: MeshUse,
     pub timing: ConnTiming,
     pub dns_queries: Vec<u64>,
+    /// The walk may ask nobody: what it would have to ask for fails it.
+    pub cached_only: bool,
 }
 
 /// `netip.ParseAddr`: an IPv6 literal may carry a `%zone`, which the address drops.
@@ -130,6 +145,7 @@ impl FlowState {
             mesh_use: MeshUse::Allowed,
             timing: ConnTiming::start(),
             dns_queries: Vec::new(),
+            cached_only: false,
         }
     }
 
@@ -152,13 +168,8 @@ impl FlowState {
         let mut cx = DialCx::new(env, Initiator::Other, Some(deadline))
             .with_mesh_name(decision.claimed_name());
         cx.inbound = Some((self.meta.src, self.meta.arrived_at()));
-        match self.mesh_use {
-            MeshUse::Allowed => Ok(cx),
-            MeshUse::Barred => {
-                let cx = cx.barring(TAILSCALE);
-                cx.admits(&decision.leaf.info().name).map(|()| cx)
-            }
-        }
+        cx.carrier = Some(&decision.carried);
+        self.mesh_use.admit(cx, &decision.leaf.info().name)
     }
 
     pub fn is_inner(&self) -> bool {

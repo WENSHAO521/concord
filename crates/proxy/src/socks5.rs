@@ -102,6 +102,10 @@ impl Outbound for Socks5 {
         &self.info
     }
 
+    fn underlay(&self) -> concord_common::Underlay<'_> {
+        self.link.egress.underlay()
+    }
+
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
         let mut stream = self.link.open(cx).await?;
         client_handshake(&mut stream, CMD_CONNECT, dst, self.user()).await?;
@@ -240,6 +244,7 @@ mod tests {
 
     use super::*;
     use crate::testing::{outbound, send_round, test_env};
+    use concord_common::PacketSessionExt as _;
     use concord_common::{RecvBatch, recv_packet};
 
     async fn fake_server(mut io: tokio::io::DuplexStream, expect_auth: bool) -> Vec<u8> {

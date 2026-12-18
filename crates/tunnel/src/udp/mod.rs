@@ -55,9 +55,9 @@ mod sweep;
 const ASSOCIATE_TIMEOUT: Duration = Duration::from_secs(5);
 /// mihomo's per-session sender holds 128 datagrams (`senderCapacity` in tunnel.go); a
 /// queued one keeps only its bytes.
-const PENDING_CAPACITY: usize = 128;
+pub(crate) const PENDING_CAPACITY: usize = 128;
 const OVERFLOW_CAPACITY: usize = 128;
-const MAX_FLOWS: usize = 16_384;
+pub(crate) const MAX_FLOWS: usize = 16_384;
 
 /// The source a NAT key holds: the client's address, or none where `conn` names the
 /// inbound connection, so the flows of a client whose address changes stay its own.
@@ -551,6 +551,7 @@ pub(crate) mod tests {
         budgeted: bool,
         watched: AtomicUsize,
         probes: AtomicUsize,
+        target_sends: AtomicUsize,
     }
 
     impl Wire {
@@ -563,9 +564,10 @@ pub(crate) mod tests {
     }
 
     impl PacketSession for Wire {
-        fn poll_send(
+        fn poll_send_with(
             &self,
             cx: &mut Context<'_>,
+            _ticket: Option<&mut concord_common::waiters::Ticket>,
             pkt: &mut PacketBuf,
             _dst: &Address,
         ) -> Poll<io::Result<()>> {
@@ -580,6 +582,20 @@ pub(crate) mod tests {
             let sent = (pkt.headroom(), pkt.as_slice().to_vec());
             lock(&self.sent).push(sent);
             Poll::Ready(Ok(()))
+        }
+
+        fn poll_target_with(
+            &self,
+            cx: &mut Context<'_>,
+            ticket: Option<&mut concord_common::waiters::Ticket>,
+            pkt: &mut PacketBuf,
+            target: concord_common::packet::UdpTarget,
+        ) -> Poll<io::Result<()>> {
+            // Only a send future brings a ticket; the inline attempt does not.
+            if ticket.is_some() {
+                self.target_sends.fetch_add(1, Ordering::Relaxed);
+            }
+            self.poll_send_with(cx, ticket, pkt, &Address::Socket(target.addr))
         }
 
         fn poll_recv(
@@ -994,6 +1010,30 @@ pub(crate) mod tests {
         .unwrap();
 
         assert_retired(&inner, &session, &wire);
+    }
+
+    #[tokio::test]
+    async fn a_queued_send_without_exit_permission_waits_in_the_sessions_own_future() {
+        let (_tunnel, inner) = inner();
+        let wire = Arc::new(Wire {
+            stall_once: AtomicBool::new(true),
+            ..Wire::default()
+        });
+        let session = session(&inner, wire.clone(), Arc::default());
+        let target = concord_common::packet::UdpTarget {
+            addr: socket_of(&target()),
+            exit: false,
+        };
+        super::session::send(&inner, &session, UdpPayload::Borrowed(b"x"), target);
+        timeout(Duration::from_secs(5), async {
+            while lock(&wire.sent).is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(wire.target_sends.load(Ordering::Relaxed), 1);
     }
 
     #[tokio::test]

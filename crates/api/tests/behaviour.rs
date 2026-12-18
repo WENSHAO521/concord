@@ -442,6 +442,33 @@ async fn an_apply_with_a_profile_and_a_json_overlay_leaves_a_config_that_loads_a
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_profile_with_a_wrongly_typed_key_is_rejected_when_it_is_read() {
+    let rig = Rig::new().await;
+    let read = |switch: &str| {
+        std::fs::write(
+            rig.home.join("update.yaml"),
+            format!(
+                "dns:\n  enable: true\n  nameserver: [1.1.1.1]\n  prefer-h3: {switch}\nrules: ['MATCH,DIRECT']\n"
+            ),
+        )
+        .unwrap();
+        rig.control.config_read(ConfigReadParams {
+            profile: rig.profile("update.yaml"),
+            output: Output::default(),
+        })
+    };
+
+    read("true").await.unwrap();
+    let error = read("[]").await.unwrap_err();
+    assert!(
+        matches!(error.data, ErrorData::Rejected { .. }),
+        "{error:?}"
+    );
+    assert!(error.message.contains("dns.prefer-h3"), "{error:?}");
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_large_result_goes_to_the_file_the_caller_names_and_only_inside_the_home() {
     let rig = Rig::new().await;
     let mut text = String::from("mode: rule\nrules:\n");
@@ -1300,6 +1327,50 @@ async fn a_patch_that_moves_the_mode_moves_the_route_stamp() {
     rig.finish().await;
 }
 
+#[tokio::test]
+async fn a_patch_whose_request_goes_away_still_takes_its_controller_settings() {
+    let rig = Rig::new().await;
+    rig.write_config("rules:\n  - MATCH,DIRECT\n");
+    rig.apply().await.unwrap();
+    let before = rig.control.config_general(Empty::default()).await.unwrap();
+    let mut settings = rig.control.external_controller();
+    settings.borrow_and_update();
+
+    let address = format!("127.0.0.1:{}", port_to_bind_later());
+    let mut request = Box::pin(rig.control.config_patch(ConfigPatchParams {
+        mode: Some(TunnelMode::Global),
+        external_controller: Some(address.clone()),
+        secret: Some("s3cret".into()),
+        external_controller_cors: Some(ControllerCorsPatch {
+            allow_origins: Some(vec!["https://a.test".into()]),
+            allow_private_network: Some(false),
+        }),
+        ..ConfigPatchParams::default()
+    }));
+    // On one thread the commit this poll hands over has not run when the request goes away.
+    let first_poll = std::future::poll_fn(|cx| {
+        std::task::Poll::Ready(std::future::Future::poll(request.as_mut(), cx))
+    })
+    .await;
+    assert!(first_poll.is_pending());
+    drop(request);
+    assert!(!settings.has_changed().unwrap());
+
+    timeout(PATIENCE, settings.changed())
+        .await
+        .expect("the settings went with the request")
+        .unwrap();
+    let taken = settings.borrow().clone();
+    assert_eq!(taken.address, address);
+    assert_eq!(taken.secret, "s3cret");
+    assert_eq!(taken.cors.allow_origins, ["https://a.test"]);
+    assert!(!taken.cors.allow_private_network);
+    let after = rig.control.config_general(Empty::default()).await.unwrap();
+    assert_eq!(after.mode, TunnelMode::Global);
+    assert_eq!(after.seq, before.seq + 1);
+    rig.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_log_gate_follows_the_log_subscriptions() {
     let rig = Rig::new().await;
@@ -1583,6 +1654,54 @@ async fn connections_arrive_as_a_snapshot_then_opens_counters_and_closes() {
     assert_eq!(err.message, "name ids or set all");
     drop(watch);
     assert_eq!(rig.bus.subscribers(), 0);
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_interface_update_closes_even_flows_reopened_after_the_previous_reset() {
+    async fn echo(streams: &mut [TcpStream]) {
+        for stream in streams {
+            stream.write_all(b"ok").await.unwrap();
+            let mut reply = [0; 2];
+            stream.read_exact(&mut reply).await.unwrap();
+            assert_eq!(&reply, b"ok");
+        }
+    }
+
+    let rig = Rig::new().await;
+    let proxy = port_to_bind_later();
+    rig.write_config(&format!("mixed-port: {proxy}\nrules:\n  - MATCH,DIRECT\n"));
+    rig.apply().await.unwrap();
+    rig.control.engine_start(Empty::default()).await.unwrap();
+    let target = echo_target().await;
+    let update = |params| {
+        rig.control
+            .network_update(serde_json::from_value(params).unwrap())
+    };
+
+    timeout(PATIENCE, async {
+        for dns in ["192.0.2.54:53", "192.0.2.53:53"] {
+            let mut streams = [
+                through_the_proxy(proxy, target).await,
+                through_the_proxy(proxy, target).await,
+            ];
+            echo(&mut streams).await;
+            let live = rig.engine.connections();
+            assert_eq!(live.len(), 2);
+            update(json!({ "dnsServers": [dns] })).await.unwrap();
+            echo(&mut streams).await;
+            assert!(live.iter().all(|record| !record.is_closed()));
+
+            update(json!({ "interfaceChanged": true })).await.unwrap();
+            assert!(live.iter().all(|record| record.is_closed()));
+            for stream in &mut streams {
+                assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+            }
+            assert!(rig.engine.is_running());
+        }
+    })
+    .await
+    .unwrap();
     rig.finish().await;
 }
 
@@ -2789,6 +2908,61 @@ async fn a_service_with_a_capability_it_lacks_answers_unsupported() {
     assert!(matches!(device.data, ErrorData::NotFound { ref entity, .. } if entity == "handle"));
     #[cfg(not(unix))]
     assert!(matches!(device.data, ErrorData::Unsupported { .. }));
+    rig.finish().await;
+}
+
+// A local stream can stand in for an inherited device here. Closing its peer ends the live reader.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn failed_fd_replacements_clear_the_old_tun_fault_in_events_and_new_snapshots() {
+    use std::os::unix::net::UnixStream;
+
+    let rig = Rig::new().await;
+    rig.write_config("rules:\n  - MATCH,DIRECT\n");
+    rig.apply().await.unwrap();
+    rig.control.engine_start(Empty {}).await.unwrap();
+    let start = |fd, address: &str| TunStartParams {
+        source: TunSource::Inherited {
+            handle: rig.control.adopted_fds().adopt(fd),
+        },
+        mtu: None,
+        address: vec![address.to_owned()],
+        dns: vec![],
+        congestion_controller: None,
+    };
+    let state = || rig.control.engine_state(EngineStateParams::default());
+    for (address, reason) in [
+        ("invalid", "invalid tun address"),
+        ("172.19.0.1/30", "tun start failed at tun device"),
+    ] {
+        let (peer, device) = UnixStream::pair().unwrap();
+        rig.control
+            .tun_start(start(device.into(), "172.19.0.1/30"))
+            .await
+            .unwrap();
+        let mut watch = state().await.unwrap();
+        assert!(watch.snapshot.unwrap().faults.is_empty());
+        drop(peer);
+        let failed = next(&mut watch.events).await;
+        assert_eq!(failed.faults.len(), 1);
+        assert_eq!(failed.faults[0].service, FaultService::Tun);
+
+        let fd = std::fs::File::open("/dev/null").unwrap();
+        let error = rig
+            .control
+            .tun_start(start(fd.into(), address))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains(reason), "{error:?}");
+        assert!(rig.engine.tun_fault().is_none());
+        let snapshot = state().await.unwrap().snapshot.unwrap();
+        assert!(
+            snapshot.faults.is_empty(),
+            "{address}: {:?}",
+            snapshot.faults
+        );
+        assert_eq!(next(&mut watch.events).await, snapshot);
+    }
     rig.finish().await;
 }
 
