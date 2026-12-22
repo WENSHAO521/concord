@@ -38,8 +38,6 @@ use concord_platform::HomeDir;
 use crate::state_dirs::StateDirs;
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
-const INFO_SUFFIX: &str = ".subscription-info";
-const SUBSCRIPTION_INFO_LIMIT: u64 = 4096;
 
 type Hash = [u8; 16];
 
@@ -370,56 +368,6 @@ impl ProxyProvider {
         match &self.vehicle {
             Vehicle::Http { limit, .. } => *limit,
             Vehicle::File { .. } | Vehicle::Inline => DEFAULT_RESOURCE_LIMIT,
-        }
-    }
-
-    fn save_info(&self, userinfo: &str) {
-        if let Err(err) = ByteBudget::ensure_len(userinfo.len(), SUBSCRIPTION_INFO_LIMIT) {
-            tracing::warn!(
-                "[Provider] {} ignore oversized subscription-userinfo: {err}",
-                self.name
-            );
-            return;
-        }
-        self.state().info = Some(SubscriptionInfo::parse(userinfo));
-        if let Some(path) = self.file_path() {
-            let mut name = path.clone().into_os_string();
-            name.push(INFO_SUFFIX);
-            if let Err(err) = self
-                .shared
-                .home
-                .write_atomic(PathBuf::from(name), userinfo.as_bytes())
-            {
-                tracing::debug!("[Provider] {} keep subscription info: {err}", self.name);
-            }
-        }
-    }
-
-    fn restore_info(&self) {
-        let Some(path) = self.file_path() else {
-            return;
-        };
-        let mut name = path.clone().into_os_string();
-        name.push(INFO_SUFFIX);
-        let bytes = match self
-            .shared
-            .home
-            .read_bounded(PathBuf::from(name), SUBSCRIPTION_INFO_LIMIT)
-        {
-            Ok(bytes) => bytes,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
-            Err(err) => {
-                tracing::warn!(
-                    "[Provider] {} ignore unreadable subscription info: {err}",
-                    self.name
-                );
-                return;
-            }
-        };
-        let text = String::from_utf8_lossy(&bytes);
-        let mut state = self.state();
-        if state.info.is_none() && !text.is_empty() {
-            state.info = Some(SubscriptionInfo::parse(&text));
         }
     }
 
