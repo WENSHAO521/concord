@@ -86,11 +86,11 @@ mihomo; a key that only uses one, such as `copy: *domain`, is still unknown.
 | An `external-ui` that is outside the home directory, passes through a symlink, or is a file | Served: a directory outside it when `SAFE_PATHS` lists it, and a symlink is followed | Refused: the apply fails, naming the key and the path. A name under the directory that passes through a symlink answers 404 |
 | `external-ui` taken out of the profile | The directory stays served until the process restarts | `/ui/` closes when the profile is reloaded with `SIGHUP`. A `PUT /configs` leaves it served, as in mihomo |
 | Dashboard changes in an app that embeds Concord | mihomo's embedded builds refuse `PUT`/`PATCH /configs`, `PATCH /rules/disable` and the geo update | Allowed, except `PUT /configs` and `tun` in `PATCH /configs`, which belong to the app; the app is told of every change so it stays in step |
-| TCP keep-alive with `keep-alive-idle` or `keep-alive-interval` unset or 0 | 15 s idle before the first probe and 15 s between probes, Go's defaults | 5 min idle and 75 s between probes, as in sing-box, on the connections Concord opens and those it accepts. Positive values the profile sets and `disable-keep-alive` are read as in mihomo, and on Android keep-alive stays off, as in mihomo |
+| TCP keep-alive with `keep-alive-idle` or `keep-alive-interval` unset or 0 | 15 s idle before the first probe and 15 s between probes, Go's defaults | 5 min idle and 75 s between probes, as in sing-box, on the connections Concord opens and those its proxy ports accept. Positive values the profile sets and `disable-keep-alive` are read as in mihomo, and on Android keep-alive stays off, as in mihomo |
 | Dial retries | Up to 10 per connection within 5 s | One dial per connection, as in sing-box. After a node-level failure, an unpinned smart group can try up to four more members within the same 5 s (five attempts in all) |
 | Hysteria2 `open_bi` on a stale cached QUIC session | Returns the `OpenStream()` error without clearing the cached session or retrying (`metacubex/sing-quic` `hysteria2/client.go:581-594`, matching `sagernet/sing-quic` `hysteria2/client.go:627-643`) | Forgets only that closed session and retries once within the remaining dial deadline (matching mihomo's Hysteria v1 permanent-error retry); no request bytes were sent before `open_bi` failed, and if the retry fails or the deadline is already spent the underlying `open_bi` error is returned |
 | UDP routing | The first packet from a source decides the route for all its destinations | Each destination is routed by the rules; flows that reach one outbound share its session, so the external mapping stays endpoint-independent. Single-destination protocols such as plain VMess are the exception |
-| How long an idle UDP flow is kept | 60 s for every session (`tunnel/tunnel.go:63`) | sing-box's default timeouts and port table: 30 s for a flow whose first datagram is a DTLS record or that the QUIC sniffer identifies, whatever its port; otherwise 10 s to ports 53, 123 and 3478 (DNS, NTP, STUN), 30 s to port 443 and 5 min to any other. Concord does not sniff DNS, NTP, STUN or BitTorrent to override the port as sing-box's `sniff` action can. An outbound session that flows share keeps the longest timeout of any flow bound to it since it was made. No key sets these; `tun.udp-timeout` still sets only the TUN stack's own UDP timeout |
+| How long an idle UDP flow is kept | 60 s for every session (`tunnel/tunnel.go:63`) | sing-box's default timeouts and port table: 30 s for a flow whose first datagram is a DTLS record or that the QUIC sniffer identifies, whatever its port; otherwise 10 s to ports 53, 123 and 3478 (DNS, NTP, STUN), 30 s to port 443 and 5 min to any other. Concord does not sniff DNS, NTP, STUN or BitTorrent to override the port as sing-box's `sniff` action can. An outbound session that flows share keeps the longest timeout of any flow bound to it since it was made. When a proxy client ends the stream or QUIC association that carried its UDP, the outbound session ends with it, as sing-box's does, once what the client had sent is out; mihomo's stays for its 60 s. No key sets these; `tun.udp-timeout` still sets only the TUN stack's own UDP timeout |
 | Streams a client holds open on a `tuic` or `hysteria2` listener | No limit | 1024 in each direction at once; only streams open at the same time count, so a client that closes its streams opens any number over time |
 | The certificate a `tuic` or `hysteria2` listener with neither `certificate` nor `private-key` signs for itself | A new one each time the listener is built, so a reload changes it | Kept across reloads under the listener's name, so a client that pinned it still connects |
 | A `hysteria2` `masquerade` URL that cannot be read | The error quotes the URL | The warning names the listener and leaves the URL out, which can hold a password or a token; a default listener's `ss-config` or `vmess-config` is warned about the same way |
@@ -138,6 +138,7 @@ mihomo; a key that only uses one, such as `copy: *domain`, is still unknown.
 | An OpenVPN server whose own certificate is X.509 v1 | Accepted when it chains to `ca` | The handshake is refused with `UnsupportedCertVersion`; a v1 certificate as `ca` works, as do v1 and v2 client certificates |
 | An OpenVPN node with `cert` and no `key` | `cert` is ignored and the node connects without a client certificate | The node is refused when loading |
 | A number too wide for its field in a rule or group, such as `DST-PORT,70000`, `DSCP,300` or `tolerance: -1` | Cut to the field's width without a warning | Refused when loading |
+| A decimal where an integer belongs | Unquoted, it is cut to a whole number, so `30.50` is 30; quoted, it is refused | A number with no fraction, such as `30.0` or `1e3`, is read quoted or not. Any other is cut the same way only when written plainly, like `30.5`; other spellings (quoted, or with a trailing 0, an exponent, a `+`, or a leading dot or zero) are refused, as is a decimal with `_` in it, such as `1_000.0` |
 | The replacement text of `override.proxy-name` | .NET rules: `$1x` is group 1 followed by `x` | Rust `regex` rules: `$1x` names a group called `1x`, so write `${1}x` |
 | TUN capture keys including `include-uid-range`, `exclude-uid-range`, `exclude-src-port-range`, `exclude-dst-port-range`, `inet6-address`, `loopback-address`, `include-android-user`, `include-package` and `exclude-package` | Desktop platforms use `loopback-address` and, with IPv6 enabled, `inet6-address`. Desktop Linux parses range lists before applying filters | Ignored. Address and capture filters warn as described above. The package and Android user keys are always `info`. The embedding app picks the apps itself |
 | `iptables` | Installs redirect rules on Linux | Ignored, noted at `info`; Concord does not run as a Linux router |
@@ -310,8 +311,9 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   follow the profile either way, where mihomo recreates them only with `force`.
 - Connection `id`s are decimal numbers, not UUIDs.
 - Closing a connection, from the API or by ending its SOCKS5 UDP association, stops it, and it leaves
-  `/connections` when the task serving it ends, shortly after. A closed UDP connection starts no further send:
-  datagrams still queued for it are dropped, as mihomo's are when it closes the packet connection.
+  `/connections` when the task serving it ends, shortly after. Once a UDP connection is
+  closed the tunnel hands its outbound nothing more: datagrams still waiting are dropped, as mihomo's are when it
+  closes the packet connection. Those the outbound already took are still written.
 - `GET /` answers `{"hello":"concord"}`. metacubexd and zashboard check the backend with `/version` and do not read
   it.
 - `/version` reports Concord's version with `meta: true`. Dashboards compare it with mihomo's releases, so they may
@@ -491,21 +493,31 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   Concord loads only when `mesh.tailscale` runs, so a profile without one never loads it; without the library, startup
   records the failure and dials through `TAILSCALE` fail and say why. Its connections run on Concord's own IP stack,
   as WireGuard's do, which answers a peer's ping of the node.
-  MagicDNS names, split-DNS suffixes, tailnet IPs and accepted subnet routes (excluding routes that overlap the
-  device's own local interface subnets; `accept-routes` defaults to `false`) are claimed ahead of routing mode
-  (`rule`, `global`, `direct`) and rules. A connection with only a domain outside the tailnet is not resolved for the
-  subnet routes ahead of the rules: the address an IP rule's lookup picks, or the answer a `DIRECT` attempt (including
+  MagicDNS names, split-DNS suffixes, tailnet IPs (those of Tailscale Services too, whatever `accept-routes`
+  says) and accepted subnet routes (excluding routes that overlap the device's own local interface subnets;
+  `accept-routes` defaults to `false`) are claimed ahead of routing mode (`rule`, `global`, `direct`) and rules.
+  A tailnet name decides who resolves it, and the addresses it resolves to decide who carries it: with no exit node
+  set, a name whose every address the running tailnet does not hold (a split-DNS name on a network the device is on
+  itself, or with a public address) follows the mode and the rules and is dialed at the
+  address the tailnet answered. The connection stays with `TAILSCALE`, which waits or refuses, while the node is
+  starting, reconnecting or being replaced, while the exit node asked for is not in use, for an unassigned address in
+  Tailscale's own ranges, and for an address in any subnet route offered since the node last joined that is now
+  withdrawn or left out, unless the device's own interface subnet holds that address. So an address the device reaches
+  only through a local router, inside a route left out for overlapping, is still refused by name. Where the device's own
+  subnet is wider than the route (`10.0.0.0/8` against `10.200.0.0/16`), the route is left out whole and its addresses
+  follow the mode and the rules, by name as by IP, with no longest-prefix match between the two. A connection with only a
+  domain outside the tailnet is not resolved for the subnet routes ahead of the rules: the address an IP rule's lookup picks, or the answer a `DIRECT` attempt (including
   `direct` mode and a smart group falling back to `DIRECT`) is sent to, looked up once on that dial's servers and IP
   version, sends it to `TAILSCALE` when an address the dial may try (for a UDP datagram, the one address it is sent to)
   falls in an accepted route; a domain a rule sends to a remote proxy stays with that proxy (a UDP datagram to it is
   still resolved locally after routing, as in mihomo). A connection whose inbound names its `proxy:` is not taken to
   `TAILSCALE` by these routing checks; when the named proxy is `DIRECT` and the target is already an address the node
   holds, the `DIRECT` dial or datagram still goes through `TAILSCALE`, as the core's own connections do and a
-  `dialer-proxy`'s streams do; an address `DIRECT` looked up for a name is not. A peer's own address picked by an IP
-  rule's lookup or answered for a `DIRECT` name does not take the connection to the peer; the rules go on. A `direct`
-  node with `smux` hands names to its mux and is not judged. A UDP datagram through `DIRECT` keeps the rules' address
-  only when the rules asked the servers `DIRECT` asks, as in mihomo, and the connection record shows the address a
-  `DIRECT` connection reached: for a name the node carries, the one the node chose for it, and none when a proxy
+  `dialer-proxy`'s streams do; an address `DIRECT` looked up for a name is not. The address of a peer or of a
+  Tailscale Service picked by an IP rule's lookup or answered for a `DIRECT` name does not take the connection there;
+  the rules go on. A `direct` node with `smux` hands names to its mux and is not judged. A UDP datagram through
+  `DIRECT` keeps the rules' address only when the rules asked the servers `DIRECT` asks, as in mihomo, and the
+  connection record shows the address a `DIRECT` connection reached: for a name the node carries, the one the node chose for it, and none when a proxy
   beyond the device resolved the name.
   Tailnet DNS queries are answered from the node's effective DNS snapshot
   without falling back to the tailnet's default resolvers. Tailscale's service addresses `100.100.100.100` and
@@ -851,8 +863,7 @@ again on a timer.
 
 Shadowsocks supports `gost-plugin` in WebSocket mode, including TLS and its default per-connection smux v1 stream.
 Gost relay supports TCP, destination-bound UDP, forward mode, TLS and per-connection smux v1.
-As with mihomo, its relay server needs `nodelay: true` so CONNECT is answered before application data,
-and `mux.version: 1` when multiplexing is enabled.
+As with mihomo, its relay server needs `mux.version: 1` when multiplexing is enabled.
 
 ## Outbounds mihomo Does Not Have
 

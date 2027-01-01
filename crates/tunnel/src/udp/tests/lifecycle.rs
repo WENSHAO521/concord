@@ -30,6 +30,7 @@ use crate::runtime::{LiveOptions, Parts, TunnelStatus};
 use crate::sniff::testdata::QUIC_NGINX;
 use crate::sniff::{Dispatcher, DispatcherConfig, DomainMatch, SnifferEntry, SnifferKind};
 use crate::target::Via;
+use crate::udp::assoc::AssocScope;
 
 #[derive(Default)]
 struct AdmissionWire {
@@ -933,7 +934,7 @@ impl Outbound for GateOutbound {
             tokio::time::sleep(self.delay).await;
             return Some(Ok("192.0.2.1".parse::<IpAddr>().unwrap().into()));
         }
-        let kind = match cx.mesh_name() == Some(host) {
+        let kind = match cx.mesh_name().is_some_and(|claimed| claimed.name == host) {
             true => io::ErrorKind::AddrNotAvailable,
             false => io::ErrorKind::Unsupported,
         };
@@ -942,7 +943,10 @@ impl Outbound for GateOutbound {
 
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
         lock(&self.targets).push(dst.clone());
-        if cx.mesh_name().is_some() && cx.mesh_name() == dst.domain() {
+        if cx
+            .mesh_name()
+            .is_some_and(|claimed| Some(claimed.name) == dst.domain())
+        {
             return Err(io::ErrorKind::AddrNotAvailable.into());
         }
         Err(io::Error::new(
@@ -1567,7 +1571,7 @@ async fn closing_the_session_or_its_association_drops_a_waiting_first_datagram()
         let runtime = test_runtime(&tunnel, &inner, gate.clone());
         let decision = direct_decision(gate);
         let reply: Arc<dyn UdpReply> = Arc::new(Client::default());
-        let scope = CancellationToken::new();
+        let scope = Arc::new(AssocScope::default());
         let state = udp_state(target());
         let spec = SessionSpec {
             scope: by_association.then_some(&scope),
@@ -1595,7 +1599,7 @@ async fn closing_the_session_or_its_association_drops_a_waiting_first_datagram()
         settle().await;
 
         if by_association {
-            scope.cancel();
+            scope.0.cancel();
         } else {
             session.close();
         }

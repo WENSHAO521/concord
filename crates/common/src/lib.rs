@@ -102,11 +102,11 @@ pub use event::{
 #[cfg(feature = "io")]
 pub use flow::{
     Answer, FlowHandler, IcmpAnswer, Replies, ReplyOut, ReplySource, SocketWatch, SocketWatcher,
-    UdpAssoc, UdpReply,
+    UdpAssoc, UdpReply, open_udp_assoc,
 };
 #[cfg(feature = "io")]
 pub use outbound::{
-    DialCx, DialEnv, Found, HostResolver, LookupIps, NodeDialer, Outbound, OutboundInfo,
+    DialCx, DialEnv, Found, HostResolver, LookupIps, MeshName, NodeDialer, Outbound, OutboundInfo,
     OutboundKind, SockOpts, SocketFactory, Underlay, arrange, candidates,
 };
 #[cfg(feature = "io")]

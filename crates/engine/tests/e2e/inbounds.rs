@@ -467,7 +467,7 @@ async fn a_shadow_tls_handshake_that_comes_back_to_its_listener_goes_no_further(
     rig.engine.shutdown().await;
 }
 
-fn client_hello(sni: &str) -> Vec<u8> {
+pub(super) fn client_hello(sni: &str) -> Vec<u8> {
     let name = sni.as_bytes();
     let u16_of = |n: usize| u16::try_from(n).unwrap().to_be_bytes();
     let mut extension = vec![0, 0];
@@ -540,6 +540,43 @@ async fn serves_in_a_profile(
         }),
         "{listener}: wrong user"
     );
+    rig.engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_served_udp_flow_ends_with_the_stream_that_carried_it_and_no_other_does() {
+    let udp = udp_echo().await;
+    let port = port_to_bind_later();
+    let rig = Rig::new();
+    rig.apply(&format!(
+        "proxies:\n  - {{name: out, type: vless, server: 127.0.0.1, port: {port}, uuid: {UUID}, udp: true}}\nlisteners:\n  - {{name: in, type: vless, listen: 127.0.0.1, port: {port}, allow-insecure: true, users: [{{username: u, uuid: {UUID}}}]}}\nrules:\n  - IN-NAME,in,DIRECT\n  - MATCH,out\n"
+    ))
+    .await
+    .unwrap();
+    rig.engine.start_listeners().await;
+    let served = || {
+        let records = rig.engine.connections();
+        let served = records
+            .iter()
+            .filter(|record| &*record.meta.inbound.name == "in");
+        served.count()
+    };
+    let (ending, staying) = (associate(rig.mixed).await, associate(rig.mixed).await);
+    for client in [&ending, &staying] {
+        assert!(client.echoes(udp).await, "no echo\n{}", flows(&rig));
+    }
+    assert_eq!(served(), 2);
+
+    drop(ending);
+    timeout(Duration::from_secs(5), async {
+        while served() != 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the ended stream's UDP flow stayed open");
+    assert!(staying.echoes(udp).await, "the other stream's flow ended");
+    assert_eq!(served(), 1);
     rig.engine.shutdown().await;
 }
 
