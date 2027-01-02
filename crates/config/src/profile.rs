@@ -498,8 +498,9 @@ fn resolve_groups(
     Ok((groups, refused))
 }
 
-/// A host's `health-check-interval` takes the place of every testing group's interval and every
-/// proxy provider's health check, which it turns on, so a profile's base and an overlay test alike.
+/// A host's `health-check-interval` takes the place of every group's interval, a select group's
+/// included, and every proxy provider's health check, which it turns on, so a profile's base and
+/// an overlay test alike.
 fn apply_health_check_interval(
     general: &General,
     groups: &mut [GroupDef],
@@ -510,9 +511,7 @@ fn apply_health_check_interval(
         return;
     }
     for group in groups.iter_mut() {
-        if group.kind != GroupKind::Select {
-            group.interval = interval;
-        }
+        group.interval = interval;
     }
     for provider in providers.iter_mut() {
         provider.health_check.enable = true;
@@ -1591,7 +1590,7 @@ proxy-groups:
         let profile = load_text(text).unwrap();
         let group = |name: &str| profile.groups.iter().find(|g| g.name == name).unwrap();
         assert_eq!(group("auto").interval, 300);
-        assert_eq!(group("pick").interval, 0);
+        assert_eq!(group("pick").interval, 300);
         let check = &profile.proxy_providers[0].health_check;
         assert!(check.enable);
         assert_eq!(check.interval, 300);
